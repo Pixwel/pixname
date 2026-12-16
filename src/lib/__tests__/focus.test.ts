@@ -79,6 +79,23 @@ describe("Focus names", () => {
     expect(best.score - (next?.score ?? 0)).toBeGreaterThan(0.2);
   });
 
+  it("finds the asset through an endcard line and PT for Portrait", () => {
+    const werwulf: Project = { _id: "ww", name: "Werwulf", slug: "werwulf", filePrefix: "WERWULF", studio: FOCUS };
+    const portrait: Asset = { _id: "b1", name: "Bloodshed TOS Digital 18 Portrait", slug: "bloodshed-tos-digital-18-portrait", type: "digital-spots", project: "ww" };
+    const square: Asset = { _id: "b2", name: "Bloodshed TOS Digital 18 Square", slug: "bloodshed-tos-digital-18-square", type: "digital-spots", project: "ww" };
+    const other: Asset = { _id: "b3", name: "Moonrise Digital 30", slug: "moonrise-digital-30", type: "digital-spots", project: "ww" };
+    for (const name of [
+      "FFWW26_5074_BloodshedTOS_Digital_18_PT_OnlyITXmasDay_Texted_Stereo_2398_H264.mov",
+      "FFWW26_5074_BloodshedTOS_Digital_18_PT_OnlyITXmasDay_Texted_Stereo_2398_ProRes422HQ.mov",
+      "FFWW26_5074_BloodshedTOS_Digital_18_PT_Textless_8ChSplits_2398_ProRes422HQ.mov",
+    ]) {
+      const [best, next] = rankAssets({ name, dirs: [], mediaType: "video" }, [square, other, portrait], catalog.types, catalog, werwulf);
+      expect(best.item._id, name).toBe("b1");
+      expect(best.score, name).toBeGreaterThan(0.6); // the app picks at 0.45
+      expect(best.score - next.score, name).toBeGreaterThan(0.1);
+    }
+  });
+
   it("names a digital spot ENG", () => {
     const p = propose(item(DIGITAL), { catalog, projects, project: sense, asset: forLove });
     expect(p.name).toMatch(/^SENSEANDSENSIBILITY_DIGITAL-SPOTS_FOR-LOVE-REVIEW-DIGITAL-30_ENG_TXTD_.*PRORES/);

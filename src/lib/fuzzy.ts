@@ -258,9 +258,13 @@ function levenshtein(a: string, b: string): number {
   return dp[b.length];
 }
 
+/** Vendor short forms of words asset names spell out ("…_18_PT_…" = "… 18 Portrait"). */
+const SHORT_FORMS: Record<string, string> = { pt: "portrait", sq: "square" };
+
 /** Similarity between two tokens; numbers must match exactly. */
 function tokenSim(a: string, b: string): number {
   if (a === b) return 1;
+  if (SHORT_FORMS[a] === b || SHORT_FORMS[b] === a) return 0.9;
   if (/^\d+$/.test(a) || /^\d+$/.test(b)) return 0;
   if (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a))) return 0.85;
   if (a.length >= 3 && b.length >= 3 && (a.startsWith(b) || b.startsWith(a))) return 0.6; // vert ~ vertical
@@ -307,6 +311,15 @@ export function rankAssets(
 ): Scored<Asset>[] {
   const parts = stripExt(facts.name).split("_").map((p) => p.toUpperCase());
   const sections = stripExt(facts.name).split("_").map(parameterize);
+  // Which underscore section of the file name each word came from (the first, if repeated).
+  const sectionOf = new Map<string, number>();
+  const sectionGlued = stripExt(facts.name)
+    .split("_")
+    .map((section, i) => {
+      const tokens = tokenize(section);
+      tokens.forEach((t) => sectionOf.has(t) || sectionOf.set(t, i));
+      return tokens.join("");
+    });
   const projectWords = new Set(project ? [...tokenize(project.filePrefix ?? ""), ...tokenize(project.name)] : []);
   const hints = contextHints(facts.name, facts.dirs, catalog);
   const hintedTypes = new Set(hints.types);
@@ -355,7 +368,30 @@ export function rankAssets(
         const recall = target.reduce((s, t) => s + bestSim(t, tokens), 0) / target.length;
         // Numbers ("16x9", "30") are judged by the number check below, not as unmatched words.
         const words = tokens.filter((t) => !/^\d+$/.test(t));
-        const precision = words.length ? words.reduce((s, t) => s + (bestSim(t, target) >= 0.6 ? 1 : 0), 0) / words.length : 0.5;
+        // A section of the name with no word of the asset in it ("OnlyITXmasDay", an endcard line)
+        // is one extra piece, however many words it splits into.
+        let matched = 0;
+        let extra = 0;
+        const bySection = new Map<number, { hit: boolean; misses: number }>();
+        for (const t of words) {
+          const hit = bestSim(t, target) >= 0.6;
+          if (hit) matched++;
+          const section = sectionOf.get(t);
+          if (section === undefined) {
+            if (!hit) extra++;
+            continue;
+          }
+          const s = bySection.get(section) ?? { hit: false, misses: 0 };
+          s.hit ||= hit;
+          if (!hit) s.misses++;
+          bySection.set(section, s);
+        }
+        for (const [section, s] of bySection) {
+          // "TikTok" splits into tik + tok, but the asset may spell it as one word.
+          if (s.misses && bestSim(sectionGlued[section], target) >= 0.85) matched += s.misses;
+          else extra += s.hit ? s.misses : Math.min(1, s.misses);
+        }
+        const precision = words.length ? matched / (matched + extra) : 0.5;
         return recall + precision > 0 ? (2 * recall * precision) / (recall + precision) : 0;
       };
       let score = 0;
