@@ -3,6 +3,7 @@
 // authenticated with the user's own Pixwel token.
 import { invoke } from "@tauri-apps/api/core";
 import type { ConventionRow } from "./conventions";
+import type { VocabularyWord } from "./vocabulary";
 import type { MatchSource } from "./types";
 import { serviceUrlOf, type Settings } from "./settings";
 
@@ -138,6 +139,36 @@ export interface Suggestion {
   examples: string[];
 }
 
+export type GuidanceScope = "global" | "studio" | "project";
+
+/** The AI's guidance at one level (service lib/guidance.ts). */
+export interface GuidanceNote {
+  scope: GuidanceScope;
+  targetId: string;
+  targetName: string;
+  text: string;
+  updatedBy: string;
+  at: number;
+}
+
+export interface Guidance {
+  /** The parts that stay built in, and the every-file guidance until someone edits it. */
+  builtIn: { role: string; answer: string; defaultGuidance: string };
+  notes: GuidanceNote[];
+}
+
+export interface GuidanceChange {
+  id: number;
+  text: string;
+  updatedBy: string;
+  at: number;
+}
+
+export interface VocabularyChange extends VocabularyWord {
+  id: number;
+  removed: boolean;
+}
+
 const query = (params: Record<string, string | number | boolean | undefined>) => {
   const q = new URLSearchParams();
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") q.set(k, String(v));
@@ -189,6 +220,16 @@ export const service = {
   deleteRule: (s: Settings, id: number) => call(s, "DELETE", `api/rules${query({ id })}`),
   conventions: async (s: Settings) => (await call<{ conventions: ConventionRow[] }>(s, "GET", "api/conventions")).conventions,
   setConventions: (s: Settings, row: Pick<ConventionRow, "scope" | "targetId" | "values">) => call(s, "PUT", "api/conventions", row),
+  guidance: (s: Settings) => call<Guidance>(s, "GET", "api/guidance"),
+  setGuidance: (s: Settings, note: Pick<GuidanceNote, "scope" | "targetId" | "targetName" | "text">) => call(s, "PUT", "api/guidance", note),
+  guidanceHistory: async (s: Settings, scope: GuidanceScope, targetId: string) =>
+    (await call<{ changes: GuidanceChange[] }>(s, "GET", `api/guidance/history${query({ scope, targetId })}`)).changes,
+  vocabulary: async (s: Settings) => (await call<{ words: VocabularyWord[] }>(s, "GET", "api/vocabulary")).words,
+  setWord: (s: Settings, word: Omit<VocabularyWord, "updatedBy" | "at">) => call(s, "PUT", "api/vocabulary", word),
+  removeWord: (s: Settings, { scope, targetId, word }: Pick<VocabularyWord, "scope" | "targetId" | "word">) =>
+    call(s, "DELETE", "api/vocabulary", { scope, targetId, word }),
+  vocabularyHistory: async (s: Settings) =>
+    (await call<{ changes: VocabularyChange[] }>(s, "GET", "api/vocabulary/history")).changes,
   suggestions: async (s: Settings, days = 90) =>
     (await call<{ suggestions: Suggestion[] }>(s, "GET", `api/rules/suggestions${query({ days })}`)).suggestions,
 };

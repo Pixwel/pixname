@@ -3,6 +3,8 @@
 import { generateText, Output } from "ai";
 import { z } from "zod";
 import { aiAvailable, languageModel } from "./model";
+import { listNotes, scopedNotes, systemPrompt } from "./guidance";
+import { listWords, vocabularyNotes } from "./vocabulary";
 import { HttpError, pixwelGet, type Caller } from "./pixwel";
 
 export const MAX_FILES = 25;
@@ -40,6 +42,7 @@ export interface Project {
   filePrefix?: string;
   created?: number;
   archived?: boolean;
+  studio?: string | { _id?: string };
 }
 
 export interface Asset {
@@ -71,40 +74,11 @@ const ModelOutput = z.object({
   ),
 });
 
+const studioOf = (project: Project) => (typeof project.studio === "string" ? project.studio : project.studio?._id);
+
 export const projectOf = (asset: Asset) => (typeof asset.project === "string" ? asset.project : asset.project?._id);
 
 const month = (seconds?: number) => (seconds ? new Date(seconds * 1000).toISOString().slice(0, 7) : "?");
-
-export const INSTRUCTIONS = `You match media files delivered by vendors to projects and assets in Pixwel, a film-marketing asset platform.
-The goal is to find where each file belongs so it can be renamed to Pixwel's standard. Most files do NOT follow
-that standard: vendors name files however they like, so expect abbreviations, typos, run-together words,
-their own codes and numbering, and missing information.
-
-Clues that work on messy names:
-- A short code at the start often abbreviates the title ("STF" Street Fighter, "PP3" a third PAW Patrol film),
-  but it can also be the vendor's own code or a sequence number ("0080") unrelated to the title.
-- Asset names often appear whole, abbreviated or misspelled in the file name or folders
-  ("Tug of War", "AvaMaxCallout" = "Ava Max Callout", "Ettiquette" = "Etiquette").
-- Folder names often carry the project or asset.
-- 9x16 means a vertical version, 1x1 square, 16x9 the regular one; prefer an asset whose name says "Vertical" for 9x16 files.
-- Running time should be close to the asset's length when both are known.
-- When titles tie, prefer the more recently created project.
-- Delivery details describe how the file was exported, not which asset it is, and should be ignored for matching:
-  codecs and formats (ProRes, ProRes422HQ, H264), text versions (Texted, Textless, TXTD, TXTL, Clean, NoGFX/WithGFX),
-  language or region (INTL, ENG, LAS, PFR, GER-AT), audio (Stereo, 5.1, Split Audio, Narr/Dx/Mx/Fx),
-  frame rates and resolutions (2398, 1080p, 2K, FLAT, SCOPE), and words like Final, v2, REV.
-- Words that tell versions of the same asset apart (Green Box / White Box ONLY, With GFX / No GFX) are variants,
-  not different assets.
-
-Occasionally a file is already (partly) in the Pixwel standard, which is the format Pixname renames to:
-  PROJECTPREFIX_ASSETTYPE_TITLE_LANG[-CC]_TEXT_CUSTTAG_VERSION_CODEC_ENCODE.ext
-  e.g. PAWPATROL3_SOCIAL_TUG-OF-WAR_ENG_TXTD_GREEN-BOX_PRORES_1920p2398.mov
-  Only when the first part exactly equals a project's file prefix does it identify the project. TITLE is the
-  asset name in caps with dashes (TUG-OF-WAR = "Tug of War"); ASSETTYPE (SOCIAL, TV-SPOT-INTL, FEATURETTE, EPK,
-  B-ROLL, TOOLKIT, ITR-ONLINE1…) should agree with the asset's type; CUSTTAG (GREEN-BOX) marks a variant.
-
-Only use references from the lists (P… for projects, A… for assets). Return null rather than guessing wildly, and keep confidence honest: 0.9+ only
-when the name clearly identifies it. Return one match per file, using the file's index.`;
 
 /**
  * Short references (P1, A12) stand in for Pixwel's 24-character ids in the prompt: models copy short
@@ -122,7 +96,7 @@ export function references(projects: Project[], assets: Asset[]) {
 }
 
 /** The prompt: every project the caller can see, plus the assets of the likely ones. */
-export function buildPrompt(request: MatchRequest, projects: Project[], assets: Asset[]): string {
+export function buildPrompt(request: MatchRequest, projects: Project[], assets: Asset[], notes: string[] = []): string {
   const refs = references(projects, assets);
   const projectLines = projects.map(
     (p) => `${refs.project.get(p._id)} | ${p.name} | prefix ${p.filePrefix ?? "-"} | created ${month(p.created)}`,
@@ -152,6 +126,7 @@ export function buildPrompt(request: MatchRequest, projects: Project[], assets: 
   return [
     `Projects:\nref | name | file prefix | created\n${projectLines.join("\n")}`,
     assetBlocks.length ? assetBlocks.join("\n\n") : "No candidate assets were loaded; choose projects only.",
+    ...(notes.length ? [`The team's notes for these projects:\n\n${notes.join("\n\n")}`] : []),
     `Files:\n${fileLines.join("\n")}`,
   ].join("\n\n");
 }
@@ -196,10 +171,23 @@ export async function match(caller: Caller, request: MatchRequest): Promise<Matc
   const real = (await Promise.all(candidates.map((id) => pixwelGet<Asset[]>(caller, "assets", { project: id })))).flat();
   const assets = [...real, ...expectedOf(request, candidates, real)];
 
+  // The team's guidance (lib/guidance.ts); matching still works on the built-in default if it can't be read.
+  const notes = await listNotes(caller).catch((e) => {
+    console.error(e);
+    return [];
+  });
+  const words = await listWords(caller).catch((e) => {
+    console.error(e);
+    return [];
+  });
+  const refs = references(projects, assets);
+  const likely = projects.filter((p) => candidates.includes(p._id)).map((p) => ({ _id: p._id, name: p.name, studio: studioOf(p) }));
+  const scoped = [...scopedNotes(notes, likely, (id) => refs.project.get(id)), ...vocabularyNotes(words, likely)];
+
   const { output } = await generateText({
     model: languageModel(),
-    system: INSTRUCTIONS,
-    prompt: buildPrompt(request, projects, assets),
+    system: systemPrompt(notes),
+    prompt: buildPrompt(request, projects, assets, scoped),
     output: Output.object({ schema: ModelOutput }),
   });
   return validate(output, request, projects, assets);

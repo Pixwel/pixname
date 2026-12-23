@@ -36,6 +36,13 @@ Route handlers live in `app/api/*/route.ts`; the logic is in `lib/` (Pixwel auth
 | `DELETE /api/expected?projectId=…&slug=…` | Forget one expected asset, or the project's whole list without `slug` |
 | `GET /api/conventions` | `{ conventions: [{ scope, targetId, values, updatedBy, at }] }`: house styles per studio or project (`values.zipCollect`: zips are `…_COLLECT.zip`) |
 | `PUT /api/conventions` | `{ scope: "studio"\|"project", targetId, values }`: admins set one (`values: {}` clears it) |
+| `GET /api/guidance` | `{ builtIn: { role, answer, defaultGuidance }, notes: [{ scope, targetId, targetName, text, updatedBy, at }] }`: the AI's instructions; the team's guidance for every file replaces `defaultGuidance`, studio and project notes are added for files that look like theirs |
+| `PUT /api/guidance` | `{ scope: "global"\|"studio"\|"project", targetId, targetName, text }`: anyone sets one (`text: ""` removes it; for every file, back to the default) |
+| `GET /api/guidance/history?scope=…&targetId=…` | `{ changes: [{ id, text, updatedBy, at }] }`: earlier versions, newest first |
+| `GET /api/vocabulary` | `{ words: [{ scope, targetId, targetName, word, kind, meaning, updatedBy, at }] }`: what words in file names mean (`kind`: `means`, `ignore` or `tag`) |
+| `PUT /api/vocabulary` | `{ scope: "global"\|"studio"\|"project", targetId, targetName, word, kind, meaning }`: anyone teaches or changes a word |
+| `DELETE /api/vocabulary` | `{ scope, targetId, word }`: anyone forgets one |
+| `GET /api/vocabulary/history` | `{ changes }`: recent changes, newest first |
 
 ## Deploying (once)
 

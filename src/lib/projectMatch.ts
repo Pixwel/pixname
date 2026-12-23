@@ -137,5 +137,20 @@ export function codeStrengths(local: string | undefined, shared: CodeVotes[] = [
   return strengths;
 }
 
+/** A name that fits this well, and this much better than the team's answer, outweighs it. */
+const CLEAR_FIT = 0.75;
+const CLEAR_LEAD = 0.09;
+
+/**
+ * Whether the team's answer for a similar file holds for this one. Siblings' names are nearly alike
+ * ("…_30" / "…_30_VT"), so the asset this name clearly fits better wins; for the same words, the team knows best.
+ */
+export function teamAssetHolds(team: { assetId: string | null; similarity: number }, ranked: Scored<Asset>[]): boolean {
+  const [best] = ranked;
+  if (!best || team.similarity >= 1 || best.item._id === team.assetId) return true;
+  const theirs = ranked.find((r) => r.item._id === team.assetId)?.score ?? 0;
+  return best.score < CLEAR_FIT || best.score - theirs < CLEAR_LEAD;
+}
+
 /** Team memory: how much an earlier, similar file's resolution counts. */
 export const teamStrength = (t: { similarity: number; people: number }) => t.similarity * (1 - 0.5 ** (t.people + 1));

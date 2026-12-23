@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useStore } from "../store";
 import { idOf } from "../lib/api";
 import { dirsOf, rankAssets } from "../lib/fuzzy";
+import { translateFacts, wordsFor } from "../lib/vocabulary";
+import { TeachWord } from "./Vocabulary";
 import { durationOf, formatBytes, formatDuration, tagsFromMediainfo } from "../lib/media";
 import type { Row } from "../useProposals";
 import { countryOptions, languageOptions, parseExtra, tagOptions } from "./options";
@@ -26,10 +28,15 @@ export function ItemEditor({ row }: { row: Row }) {
   const projectList = projects.status === "ready" ? projects.data : [];
   const project = projectList.find((p) => p._id === item.project?.id);
 
+  const vocabulary = useStore((s) => s.vocabulary);
+  const serviceReady = useStore((s) => s.service.status === "ready");
   const rankedAssets = useMemo(() => {
     if (assets?.status !== "ready") return [];
     const ranked = rankAssets(
-      { name: item.file.name, dirs: dirsOf(item.file), duration: durationOf(item.probe), mediaType: item.mediaType },
+      translateFacts(
+        { name: item.file.name, dirs: dirsOf(item.file), duration: durationOf(item.probe), mediaType: item.mediaType },
+        wordsFor(project, vocabulary),
+      ),
       assets.data, catalog.types, catalog, project,
     ).slice(0, 5);
     const top = new Set(ranked.map((r) => r.item._id));
@@ -37,7 +44,7 @@ export function ItemEditor({ row }: { row: Row }) {
       ...ranked.map((r) => ({ asset: r.item, label: `${Math.round(r.score * 100)}% · ${r.item.name}${r.item.expected ? " · expected" : ""}` })),
       ...assets.data.filter((a) => !top.has(a._id)).map((a) => ({ asset: a, label: `${a.name} · ${a.type}${a.expected ? " · expected" : ""}` })),
     ];
-  }, [assets, item.file.name, item.probe, project]);
+  }, [assets, item.file.name, item.probe, project, vocabulary]);
 
   const wrList = workRequests?.status === "ready" ? workRequests.data : [];
   const relevantWrs = wrList.filter((w) => !item.asset || !w.asset || idOf(w.asset) === item.asset.id);
@@ -207,6 +214,12 @@ export function ItemEditor({ row }: { row: Row }) {
         </div>
       </div>
       <Hints row={row} />
+      {project && serviceReady && (
+        <div className="f full">
+          <span>Teach Pixname a word in this name</span>
+          <TeachWord key={project._id} project={project} pieces={item.file.name.replace(/\.[^.]+$/, "").split(/[_\s.]+/).filter(Boolean)} />
+        </div>
+      )}
       {(proposal.warnings.length || proposal.notes.length || item.probe?.errors.length || proposal.error) && (
         <div className="f full msgs">
           {proposal.error && <div className="msg err">{proposal.error}</div>}

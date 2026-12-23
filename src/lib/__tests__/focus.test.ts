@@ -5,8 +5,9 @@ import { knownCode, studioCodeScore, studioInitials } from "../abbrev";
 import { FALLBACK_CATALOG as catalog } from "../api";
 import { conventionsFor, type ConventionRow } from "../conventions";
 import { rankAssets } from "../fuzzy";
-import { chooseProject, nameScores } from "../projectMatch";
+import { chooseProject, nameScores, teamAssetHolds } from "../projectMatch";
 import { propose } from "../propose";
+import { translateFacts, wordsFor, type VocabularyWord } from "../vocabulary";
 import type { Asset, Project, QueueItem } from "../types";
 
 const FOCUS = "focus";
@@ -89,7 +90,7 @@ describe("Focus names", () => {
       "FFWW26_5074_BloodshedTOS_Digital_18_PT_OnlyITXmasDay_Texted_Stereo_2398_ProRes422HQ.mov",
       "FFWW26_5074_BloodshedTOS_Digital_18_PT_Textless_8ChSplits_2398_ProRes422HQ.mov",
     ]) {
-      const [best, next] = rankAssets({ name, dirs: [], mediaType: "video" }, [square, other, portrait], catalog.types, catalog, werwulf);
+      const [best, next] = rankAssets(translateFacts({ name, dirs: [], mediaType: "video" }, wordsFor(werwulf, [])), [square, other, portrait], catalog.types, catalog, werwulf);
       expect(best.item._id, name).toBe("b1");
       expect(best.score, name).toBeGreaterThan(0.6); // the app picks at 0.45
       expect(best.score - next.score, name).toBeGreaterThan(0.1);
@@ -127,6 +128,63 @@ describe("Focus names", () => {
       /ONLYITTHISFRI/,
     );
     expect(propose(item(DIGITAL), { catalog, projects, project: sense, asset: forLove }).name).not.toMatch(/FFSS|ONLYIT/);
+  });
+
+  describe("a spot that exists for TV, digital and digital vertical", () => {
+    const obsession: Project = { _id: "ob", name: "Obsession", slug: "obsession", filePrefix: "OBSESSION", studio: FOCUS };
+    const spot = (_id: string, rest: string, type: string): Asset => {
+      const name = `Little Toni's Review GG Nom BP Inde ${rest}`;
+      return { _id, name, slug: name.toLowerCase().replace(/'/g, "").replace(/ /g, "-"), type, project: "ob", length: 30, mediaType: "video" };
+    };
+    const tv = spot("tv", "REV 30", "tv-spot.us");
+    const digital = spot("digital", "Digital REV 30", "digital-spots");
+    const vertical = spot("vertical", "Digital REV 30 Vertical", "digital-spots");
+    const taught = (word: string, kind: VocabularyWord["kind"], meaning = ""): VocabularyWord => ({
+      scope: "studio", targetId: FOCUS, targetName: "Focus Features", word, kind, meaning, updatedBy: "x", at: 0,
+    });
+    const words = wordsFor(obsession, [taught("VT", "means", "Vertical"), taught("8chsplits", "ignore")]);
+    const rank = (name: string, assets: Asset[]) =>
+      rankAssets(translateFacts({ name, dirs: [], duration: 30, mediaType: "video" }, words), assets, catalog.types, catalog, obsession);
+    const best = (name: string, assets: Asset[]) => rank(name, assets)[0].item._id;
+    const orders = [[tv, digital, vertical], [vertical, digital, tv], [digital, tv, vertical]];
+    const H = "FFOB26_5261_LittleTonisReviewGGNomBPIndeREV_Digital_30";
+    const V = "FFOB26_5263_LittleTonisReviewGGNomBPIndeREV_Digital_30_VT";
+    const TAILS = ["Texted_Stereo_2398_H264.mov", "Texted_Stereo_2398_ProRes422HQ.mov", "Textless_8ChSplits_2398_ProRes422HQ.mov"];
+
+    it("picks by Digital and VT, whatever order the assets come in", () => {
+      for (const assets of orders)
+        for (const tail of TAILS) {
+          expect(best(`${H}_${tail}`, assets), tail).toBe("digital");
+          expect(best(`${V}_${tail}`, assets), tail).toBe("vertical");
+          expect(best(`FFOB26_5260_LittleTonisReviewGGNomBPIndeREV_TV_30_${tail}`, assets), tail).toBe("tv");
+        }
+    });
+
+    it("doesn't take a sibling's asset from team memory", () => {
+      const ranked = rank(`${V}_${TAILS[0]}`, orders[0]);
+      expect(teamAssetHolds({ assetId: "digital", similarity: 0.92 }, ranked)).toBe(false);
+      expect(teamAssetHolds({ assetId: "vertical", similarity: 0.92 }, ranked)).toBe(true);
+      expect(teamAssetHolds({ assetId: "digital", similarity: 1 }, ranked)).toBe(true);
+    });
+
+    it("keeps none of Digital, VT and 8ChSplits as tags", () => {
+      const conventions = { idCodeTag: true, leftoverTags: true };
+      const nameOf = (name: string, asset: Asset) => propose(item(name), { catalog, projects: [obsession], project: obsession, asset, conventions, words }).name;
+      const title = "OBSESSION_DIGITAL-SPOTS_LITTLE-TONIS-REVIEW-GG-NOM-BP-INDE-DIGITAL-REV-30";
+      expect(nameOf(`${H}_${TAILS[2]}`, digital)).toBe(`${title}_ENG_TXTL_FFOB265261_PRORES_1080p2398.mov`);
+      expect(nameOf(`${V}_${TAILS[2]}`, vertical)).toBe(`${title}-VERTICAL_ENG_TXTL_FFOB265263_PRORES_1080p2398.mov`);
+    });
+  });
+
+  it("tells siblings apart by any words, not just known ones", () => {
+    const make = (name: string): Asset => ({ _id: name, name, slug: name.toLowerCase().replace(/ /g, "-"), type: "social", project: "ss" });
+    const siblings = ["Moonrise Green Box", "Moonrise White Box", "Moonrise"].map(make);
+    for (const assets of [siblings, [...siblings].reverse()]) {
+      const best = (name: string) => rankAssets({ name, dirs: [] }, assets, catalog.types, catalog, sense)[0].item._id;
+      expect(best("0080_Moonrise_WhiteBox_ProRes.mov")).toBe("Moonrise White Box");
+      expect(best("0080_Moonrise_GreenBox_ProRes.mov")).toBe("Moonrise Green Box");
+      expect(best("0080_Moonrise_ProRes.mov")).toBe("Moonrise");
+    }
   });
 
   it("lets a project override its studio", () => {

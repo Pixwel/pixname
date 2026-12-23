@@ -46,6 +46,15 @@ const probe = {
 /** The pretend service's house styles. */
 let mockConventions = [{ scope: "studio", targetId: "s-focus", values: { zipCollect: true, idCodeTag: true, leftoverTags: true }, updatedBy: "Jeff Loiselle", at: 1792000000 }];
 
+/** The pretend service's vocabulary. */
+let mockWords: any[] = [];
+
+/** The pretend service's AI guidance and its history. */
+let mockNotes: { scope: string; targetId: string; targetName: string; text: string; updatedBy: string; at: number }[] = [
+  { scope: "studio", targetId: "s-focus", targetName: "Focus Features", text: "Names start with an ID like FFWW26_5074.\nPT means Portrait.", updatedBy: "Jeff Loiselle", at: 1792000000 },
+];
+let mockNoteHistory: { id: number; scope: string; targetId: string; text: string; updatedBy: string; at: number }[] = [];
+
 /** The pretend service's shared expected-asset lists. */
 let mockExpected: { projectId: string; slug: string; name: string; type: string; addedBy: string; at: number }[] = [];
 
@@ -91,6 +100,31 @@ export function installBrowserMock() {
               return { ok: true };
             }
             return { assets: mockExpected };
+          }
+          if (path === "api/guidance") {
+            if ((args as { method: string }).method === "PUT") {
+              const text = String(body.text).trim();
+              mockNotes = mockNotes.filter((n) => n.scope !== body.scope || n.targetId !== body.targetId);
+              if (text) mockNotes.push({ ...body, text, updatedBy: "Jeff Loiselle", at: Math.floor(Date.now() / 1000) });
+              mockNoteHistory.unshift({ id: mockNoteHistory.length + 1, scope: body.scope, targetId: body.targetId, text, updatedBy: "Jeff Loiselle", at: Math.floor(Date.now() / 1000) });
+              return { ok: true };
+            }
+            return {
+              builtIn: { role: "You match media files delivered by vendors to projects and assets in Pixwel…", answer: "Only use references from the lists…", defaultGuidance: "Clues that work on messy names:\n- A short code at the start often abbreviates the title." },
+              notes: mockNotes,
+            };
+          }
+          if (path.startsWith("api/guidance/history")) {
+            const q = new URLSearchParams(path.split("?")[1]);
+            return { changes: mockNoteHistory.filter((c) => c.scope === q.get("scope") && c.targetId === (q.get("targetId") ?? "")) };
+          }
+          if (path === "api/vocabulary/history") return { changes: [] };
+          if (path === "api/vocabulary") {
+            const { method } = args as { method: string };
+            if (method === "GET") return { words: mockWords };
+            mockWords = mockWords.filter((w) => w.scope !== body.scope || w.targetId !== body.targetId || w.word.toLowerCase() !== body.word.toLowerCase());
+            if (method === "PUT") mockWords.push({ ...body, updatedBy: "Jeff Loiselle", at: 1792000000 });
+            return { ok: true };
           }
           if (path === "api/conventions") {
             if ((args as { method: string }).method === "PUT") {

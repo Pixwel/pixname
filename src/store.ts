@@ -9,7 +9,8 @@ import { parseFilename } from "./lib/parse";
 import { dirsOf, rankAssets } from "./lib/fuzzy";
 import { knownCode, vendorCode } from "./lib/abbrev";
 import type { ConventionRow, Conventions } from "./lib/conventions";
-import { assetEvidence, chooseProject, codeStrengths, combine, nameScores, searchQueries, teamStrength } from "./lib/projectMatch";
+import { assetEvidence, chooseProject, codeStrengths, combine, nameScores, searchQueries, teamAssetHolds, teamStrength } from "./lib/projectMatch";
+import { translateFacts, wordsFor, type VocabularyWord } from "./lib/vocabulary";
 import { ruleFor, service, serviceEnabled, type AiFile, type AssetRule, type Health, type Resolution, type SharedCodes } from "./lib/service";
 import type { Asset, Catalog, FileEntry, Match, MatchSource, Overrides, Probe, Project, QueueItem, WorkRequest } from "./lib/types";
 
@@ -48,7 +49,7 @@ export interface RenameResult {
   error?: string | null;
 }
 
-interface State {
+export interface State {
   settings: Settings;
   settingsLoaded: boolean;
   settingsOpen: boolean;
@@ -77,6 +78,11 @@ interface State {
   /** House styles per studio or project, set by admins (from the service; lib/conventions). */
   conventions: ConventionRow[];
   setConventions(scope: ConventionRow["scope"], targetId: string, values: Conventions): Promise<void>;
+  /** What words in file names mean, taught by the team (from the service; lib/vocabulary). */
+  vocabulary: VocabularyWord[];
+  /** Teach or forget a word, then match the files in the list again. */
+  setWord(word: Omit<VocabularyWord, "updatedBy" | "at">): Promise<void>;
+  removeWord(word: Pick<VocabularyWord, "scope" | "targetId" | "word">): Promise<void>;
   /** Assets pasted from a delivery list that Pixwel doesn't have yet, by project; matched like real ones. */
   expected: ExpectedAssets;
   /** Pixname-wide rules and activity changed (rules added/removed); views refetch on this. */
@@ -191,7 +197,9 @@ export const useStore = create<State>((set, get) => {
    * otherwise every clue adds up: the name and folders, vendor codes the team (or this machine)
    * confirmed, how the team resolved similar files, and assets elsewhere that match the name.
    */
-  async function guessProject(item: QueueItem, facts: ReturnType<typeof factsOf>, projects: Project[]): Promise<Match | undefined> {
+  async function guessProject(item: QueueItem, written: ReturnType<typeof factsOf>, projects: Project[]): Promise<Match | undefined> {
+    // Until there's a project, only the words that mean the same for everyone apply.
+    const facts = translateFacts(written, wordsFor(undefined, get().vocabulary));
     const parsed = parseFilename(item.file.name, get().catalog, projects);
     if (parsed.projectId) return { id: parsed.projectId, source: "prefix", score: 1 };
 
@@ -215,7 +223,7 @@ export const useStore = create<State>((set, get) => {
 
     let evidence = new Map<string, { score: number }>();
     if (Math.max(0, ...names.values()) < 1) {
-      const found = (await Promise.all(searchQueries(item.file.name, get().catalog).map(searchAssets))).flat();
+      const found = (await Promise.all(searchQueries(facts.name, get().catalog).map(searchAssets))).flat();
       const unique = [...new Map(found.map((a) => [a._id, a])).values()];
       evidence = assetEvidence(facts, unique, get().catalog);
       // Only projects the user can pick count (archived ones aren't listed).
@@ -259,6 +267,11 @@ export const useStore = create<State>((set, get) => {
     if (asset && item.project?.id !== project.id && !CHOSEN.includes(asset.source) && !asset.accepted) asset = undefined;
     const team = item.team;
     const rule = ruleFor(item.file.name, get().assetRules);
+    const rank = async () => {
+      const record = projects.data.find((p) => p._id === project.id);
+      const assets = await get().ensureAssets(project.id);
+      return rankAssets(translateFacts(facts, wordsFor(record, get().vocabulary)), assets, get().catalog.types, get().catalog, record);
+    };
     if (asset?.accepted) {
       // Keep what a person accepted.
     } else if ((!asset || !CHOSEN.includes(asset.source)) && rule && rule.projectId === project.id) {
@@ -267,13 +280,12 @@ export const useStore = create<State>((set, get) => {
       (!asset || asset.source === "fuzzy") &&
       team?.assetId &&
       team.projectId === project.id &&
-      team.similarity >= TEAM_ASSET_SIMILARITY
+      team.similarity >= TEAM_ASSET_SIMILARITY &&
+      teamAssetHolds(team, await rank())
     ) {
       asset = { id: team.assetId, source: "team", score: teamStrength(team) };
     } else if (!asset || asset.source === "fuzzy") {
-      const assets = await get().ensureAssets(project.id);
-      const projectRecord = projects.data.find((p) => p._id === project!.id);
-      const [best, runnerUp] = rankAssets(facts, assets, get().catalog.types, get().catalog, projectRecord);
+      const [best, runnerUp] = await rank();
       const leads = best && best.score >= ASSET_LEAD_THRESHOLD && best.score - (runnerUp?.score ?? 0) >= ASSET_LEAD;
       if (best && (best.score >= ASSET_THRESHOLD || leads)) {
         asset = { id: best.item._id, source: best.score === 1 ? "prefix" : "fuzzy", score: best.score };
@@ -313,11 +325,23 @@ export const useStore = create<State>((set, get) => {
     await match(id);
   }
 
+  /** Load the team's vocabulary and match again what was matched automatically without it. */
+  async function loadVocabulary() {
+    set({ vocabulary: await service.vocabulary(get().settings) });
+    for (const item of get().items) {
+      if (item.probing) continue;
+      if (item.asset && !item.asset.accepted && (item.asset.source === "fuzzy" || item.asset.source === "team")) {
+        get().updateItem(item.id, { asset: undefined });
+      }
+      match(item.id);
+    }
+  }
+
   /** Connect to the Pixname service (if configured) and load the team's vendor codes. */
   async function loadService() {
     const { settings } = get();
     if (!serviceEnabled(settings)) {
-      set({ service: { status: "off" }, sharedCodes: {}, assetRules: [], conventions: [] });
+      set({ service: { status: "off" }, sharedCodes: {}, assetRules: [], conventions: [], vocabulary: [] });
       await loadExpectedLists();
       return;
     }
@@ -334,6 +358,7 @@ export const useStore = create<State>((set, get) => {
         .conventions(settings)
         .then((conventions) => set({ conventions }))
         .catch((e) => log.warn(`Loading conventions failed: ${errorText(e)}`));
+      loadVocabulary().catch((e) => log.warn(`Loading the vocabulary failed: ${errorText(e)}`));
       log.info(`Pixname service connected (${health.ai ? `AI: ${health.model}` : "AI off"}), ${Object.keys(sharedCodes).length} shared codes`);
     } catch (e) {
       set({ service: { status: "error", error: errorText(e) } });
@@ -466,6 +491,7 @@ export const useStore = create<State>((set, get) => {
     sharedCodes: {},
     assetRules: [],
     conventions: [],
+    vocabulary: [],
     expected: {},
     rulesVersion: 0,
 
@@ -852,6 +878,18 @@ export const useStore = create<State>((set, get) => {
       await service.setConventions(settings, { scope, targetId, values });
       set({ conventions: await service.conventions(settings) });
       log.info(`Conventions for ${scope} ${targetId}: ${JSON.stringify(values)}`);
+    },
+
+    async setWord(word) {
+      await service.setWord(get().settings, word);
+      log.info(`Vocabulary: "${word.word}" ${word.kind} ${word.meaning} (${word.scope} ${word.targetName})`);
+      await loadVocabulary();
+    },
+
+    async removeWord(word) {
+      await service.removeWord(get().settings, word);
+      log.info(`Vocabulary: forgot "${word.word}" (${word.scope} ${word.targetId})`);
+      await loadVocabulary();
     },
 
     async setAlias(code, projectId) {

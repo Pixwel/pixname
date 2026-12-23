@@ -16,7 +16,7 @@ export function dirsOf(file: { dir: string; relDirs?: string[] }): string[] {
 
 /** The frame shape a name describes, from aspect ratios or words ("9x16", "Vert", "16x9", "Square"). */
 export function orientationOf(text: string): "vertical" | "horizontal" | "square" | undefined {
-  const t = text.toLowerCase();
+  const t = text.toLowerCase().replace(/_/g, " "); // "_" is a word character to \b
   if (/(^|[^0-9])9x16($|[^0-9])|\bvert(ical)?\b/.test(t)) return "vertical";
   if (/(^|[^0-9])1x1($|[^0-9])|\bsquare\b/.test(t)) return "square";
   if (/(^|[^0-9])16x9($|[^0-9])|(^|[^0-9])2x1($|[^0-9])/.test(t)) return "horizontal";
@@ -258,13 +258,9 @@ function levenshtein(a: string, b: string): number {
   return dp[b.length];
 }
 
-/** Vendor short forms of words asset names spell out ("…_18_PT_…" = "… 18 Portrait"). */
-const SHORT_FORMS: Record<string, string> = { pt: "portrait", sq: "square" };
-
 /** Similarity between two tokens; numbers must match exactly. */
 function tokenSim(a: string, b: string): number {
   if (a === b) return 1;
-  if (SHORT_FORMS[a] === b || SHORT_FORMS[b] === a) return 0.9;
   if (/^\d+$/.test(a) || /^\d+$/.test(b)) return 0;
   if (a.length >= 4 && b.length >= 4 && (a.startsWith(b) || b.startsWith(a))) return 0.85;
   if (a.length >= 3 && b.length >= 3 && (a.startsWith(b) || b.startsWith(a))) return 0.6; // vert ~ vertical
@@ -309,7 +305,7 @@ export function rankAssets(
   catalog: Catalog,
   project?: Project,
 ): Scored<Asset>[] {
-  const parts = stripExt(facts.name).split("_").map((p) => p.toUpperCase());
+  const parts = stripExt(facts.name).split("_");
   const sections = stripExt(facts.name).split("_").map(parameterize);
   // Which underscore section of the file name each word came from (the first, if repeated).
   const sectionOf = new Map<string, number>();
@@ -349,10 +345,10 @@ export function rankAssets(
   const numbersIn = (text: string) => tokenize(text).filter((t) => /^\d{1,3}$/.test(t));
   const nearbyNumbers = [...numbersIn(stripExt(facts.name)), ...(facts.dirs[0] ? numbersIn(facts.dirs[0]) : [])];
 
-  return assets
+  const ranked = assets
     .map((asset) => {
-      // Already-standard names: an exact title token means certainty.
-      if (parts.includes(assetTitleToken(asset))) return { item: asset, score: 1 };
+      // Already-standard names: an exact title token, in its capitals, means certainty.
+      if (parts.includes(assetTitleToken(asset))) return { item: asset, score: 1, raw: Infinity };
       // A whole section of the name is the asset's name ("0080_Tug of War_Green Box.mov").
       const exactSection = sections.includes(asset.slug);
 
@@ -361,7 +357,7 @@ export function rankAssets(
       // file side, judge them on what's left.
       const identity = slugTokens.filter((t) => !typeWords.has(singular(t)) && !projectWords.has(t));
       const assetTokens = identity.length ? identity : slugTokens;
-      if (!assetTokens.length) return { item: asset, score: 0 };
+      if (!assetTokens.length) return { item: asset, score: 0, raw: 0 };
 
       const fit = (target: string[], tokens: string[]) => {
         if (!target.length || !tokens.length) return 0;
@@ -413,11 +409,54 @@ export function rankAssets(
       const assetShape = slugTokens.includes("vertical") ? "vertical" : slugTokens.includes("square") ? "square" : undefined;
       if (shape && assetShape && assetShape !== shape) score -= 0.15;
       if (exactSection) score = Math.max(score, 0.95);
-      return { item: asset, score: Math.max(0, Math.min(0.99, score)) };
+      return { item: asset, score: Math.max(0, Math.min(0.99, score)), raw: score };
     })
-    .filter((s) => s.score > 0)
-    // Equal scores (same-named assets) go to the newest.
-    .sort((a, b) => b.score - a.score || (b.item.created ?? 0) - (a.item.created ?? 0));
+    .filter((s) => s.score > 0);
+  // Everything the name says, type words included: "Digital" is what tells two spots apart.
+  const spoken = [...tokenize(stripExt(facts.name)), ...sectionGlued, ...tokenize(facts.dirs[0] ?? ""), ...(shape ? [shape] : [])];
+  return settleNearTies(ranked, spoken, projectWords)
+    // By the uncapped score, so near-certain siblings still rank by their differences.
+    // Equal ones (same-named assets) go to the newest.
+    .sort((a, b) => (a.raw === b.raw ? (b.item.created ?? 0) - (a.item.created ?? 0) : b.raw - a.raw))
+    .map(({ item, score }) => ({ item, score }));
+}
+
+/** Assets scoring this close to the best are told apart by the words their names don't share. */
+const NEAR_TIE = 0.15;
+/** What each word an asset gets wrong costs it against the one that fits better. */
+const WORD_COST = 0.1;
+
+/**
+ * Siblings ("… Inde REV 30", "… Inde Digital REV 30", "… Inde Digital REV 30 Vertical") score nearly
+ * alike on what they share. Between them, the asset that leaves the fewest words unexplained wins:
+ * words of any sibling (or its type) the file says but the asset doesn't, and words of the asset's
+ * name the file never says.
+ */
+function settleNearTies<T extends Scored<Asset> & { raw: number }>(ranked: T[], spoken: string[], projectWords: Set<string>): T[] {
+  const top = Math.max(...ranked.map((r) => r.raw));
+  // (An exact title token, raw Infinity, needs no settling.)
+  const near = Number.isFinite(top) ? ranked.filter((r) => top - r.raw <= NEAR_TIE) : [];
+  if (near.length < 2) return ranked;
+
+  const same = (token: string, pool: string[]) => bestSim(token, pool) >= 0.75;
+  const said = spoken.map(singular);
+  const wordsOf = (text: string) => [...new Set(tokenize(text).map(singular))].filter((w) => !projectWords.has(w));
+  const contenders = near.map((r) => ({ r, name: wordsOf(r.item.slug), type: wordsOf(r.item.type) }));
+  const relevant = [...new Set(contenders.flatMap((c) => [...c.name, ...c.type]))].filter((w) => same(w, said));
+  const wrong = new Map(
+    contenders.map(({ r, name, type }) => {
+      const missing = relevant.filter((w) => !same(w, name) && !type.includes(w)).length;
+      return [r, missing + name.filter((w) => !same(w, said)).length];
+    }),
+  );
+  const fewest = Math.min(...wrong.values());
+  const winner = Math.max(...near.filter((r) => wrong.get(r) === fewest).map((r) => r.raw));
+  return ranked.map((r) => {
+    const extra = (wrong.get(r) ?? fewest) - fewest;
+    if (!extra) return r;
+    const raw = Math.min(r.raw, winner, 0.99) - extra * WORD_COST;
+    return { ...r, raw, score: Math.max(0, raw) };
+  });
 }
 
 /** Rank projects against a file name and every folder above it. */

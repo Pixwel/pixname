@@ -29,3 +29,6 @@ dist-ssr
 
 # Bundled MediaInfo, fetched by scripts/fetch-mediainfo.sh for release builds
 /src-tauri/binaries/
+
+# Local build settings (see .env.example)
+.env*.local

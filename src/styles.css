@@ -477,3 +477,27 @@ label.check { display: inline-flex; align-items: center; gap: 6px; cursor: point
 .codes .add-code > .field.mono { width: 96px; height: 28px; border-radius: var(--radius-sm); }
 .codes > .hint { margin-top: 6px; }
 .codes .bad { color: var(--error); }
+
+/* AI instructions (Activity → Rules) */
+.guidance { max-width: 860px; margin-bottom: 28px; }
+.guidance-builtin { margin: 0 0 14px; font-size: 12px; }
+.guidance-builtin summary { cursor: pointer; color: var(--muted); }
+.guidance-builtin pre { white-space: pre-wrap; font-family: var(--mono); font-size: 12px; margin: 6px 0 10px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--panel); }
+.guidance-note { display: flex; flex-direction: column; gap: 6px; margin-bottom: 18px; }
+.guidance-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
+.guidance-head .muted { font-size: 12px; }
+.guidance-text { width: 100%; height: auto; padding: 8px 10px; font-family: var(--mono); font-size: 12px; line-height: 1.5; resize: vertical; }
+.guidance-actions { display: flex; gap: 6px; align-items: center; }
+.guidance-history { display: flex; flex-direction: column; gap: 4px; padding: 6px 0 0 10px; border-left: 2px solid var(--line); }
+.guidance-change { display: flex; gap: 10px; align-items: center; font-size: 12px; }
+.guidance-change .muted { flex: none; }
+.guidance-change .preview { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.guidance-add { max-width: 320px; }
+
+/* Vocabulary (Activity → Rules, and a file's editor) */
+.teach { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.teach .field { width: auto; max-width: 240px; }
+.teach input.field { width: 130px; }
+.words { margin: 12px 0 8px; }
+.word { display: grid; grid-template-columns: 1fr auto 72px; gap: 12px; align-items: center; min-height: 32px; border-bottom: 1px solid var(--line); }
+.word .muted { font-size: 12px; }

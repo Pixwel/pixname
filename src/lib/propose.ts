@@ -6,6 +6,7 @@ import { DEFAULT_TEXT_TAGS, parseFilename } from "./parse";
 import { assetTitleToken, contextHints, dirsOf, nameTags } from "./fuzzy";
 import { tagsFromFfprobe, tagsFromMediainfo } from "./media";
 import type { Conventions } from "./conventions";
+import { translate, translateFacts, type Word } from "./vocabulary";
 
 /** Used when nothing about a file names its language. */
 export const DEFAULT_LANGUAGE = "ENG";
@@ -30,6 +31,8 @@ export interface ProposeContext {
   workRequest?: WorkRequest;
   /** House style for the project (lib/conventions). */
   conventions?: Conventions;
+  /** The team's vocabulary for the project (lib/vocabulary). */
+  words?: Word[];
 }
 
 /** npm `slugify` defaults, as the UI uses to build work request tag tokens. */
@@ -72,7 +75,9 @@ export function propose(item: QueueItem, ctx: ProposeContext): Proposal {
 
   // 1. Filename: strict platform parse, plus loose hints for messy names.
   const parsed = parseFilename(item.file.name, catalog, ctx.projects);
-  const hints = contextHints(item.file.name, dirsOf(item.file), catalog);
+  const words = ctx.words ?? [];
+  const read = translateFacts({ name: item.file.name, dirs: dirsOf(item.file) }, words);
+  const hints = contextHints(read.name, read.dirs, catalog);
   const HINT_LABELS: Record<string, string> = { language: "Language", sub: "SUB", dub: "DUB", text: "Text", version: "Version" };
   for (const [field, dir] of Object.entries(hints.from)) {
     if (HINT_LABELS[field]) notes.push(`${HINT_LABELS[field]} taken from folder “${dir}”`);
@@ -134,10 +139,15 @@ export function propose(item: QueueItem, ctx: ProposeContext): Proposal {
   // A US asset type is for the US: "tv-spot.us" spots are ENG-US unless something says otherwise.
   if (asset?.type.endsWith(".us") && (!country || country === "WW")) country = "US";
 
-  // Studio conventions: an ID code and endcard words the studio wants carried into the name.
-  if (asset && !looksStandard && !workRequest && (ctx.conventions?.idCodeTag || ctx.conventions?.leftoverTags)) {
-    const { idCode, leftovers } = nameTags(item.file.name, asset, catalog);
-    const keep = [...(ctx.conventions.idCodeTag && idCode ? [idCode] : []), ...(ctx.conventions.leftoverTags ? leftovers : [])];
+  // Words the team keeps as tags and, by studio convention, an ID code and any words nobody has explained.
+  if (asset && !looksStandard && !workRequest) {
+    const { rest, tags: taught } = translate(item.file.name, words);
+    const { idCode, leftovers } = nameTags(rest, asset, catalog);
+    const keep = [
+      ...(ctx.conventions?.idCodeTag && idCode ? [idCode] : []),
+      ...taught,
+      ...(ctx.conventions?.leftoverTags ? leftovers : []),
+    ];
     tags.Extra = [...new Set([...(tags.Extra ?? []), ...keep])];
   }
 

@@ -142,16 +142,22 @@ export async function lookup(caller: Caller, names: string[], minSimilarity = 0.
   // Recent history is plenty for a team; keeps this a single cheap query.
   const { rows } = await db.execute({
     sql: `SELECT name, name_key, project_id, asset_id, user_id FROM resolutions
-          WHERE env = ? AND undone_at IS NULL ORDER BY created_at DESC LIMIT 5000`,
+          WHERE env = ? AND undone_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 5000`,
     args: [caller.env],
   });
-  const history = rows.map((r) => ({
+  const all = rows.map((r) => ({
     name: String(r.name),
     key: String(r.name_key).split(" ").filter(Boolean),
     projectId: String(r.project_id),
     assetId: r.asset_id === null ? null : String(r.asset_id),
     userId: String(r.user_id),
   }));
+  // Someone renaming the same file again is correcting themselves: only their latest answer counts.
+  const answered = new Set<string>();
+  const history = all.filter((h) => {
+    const k = `${h.userId}/${h.name}`;
+    return !answered.has(k) && !!answered.add(k);
+  });
 
   return names.map((name) => {
     const key = nameKey(name);

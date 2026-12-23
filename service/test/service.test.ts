@@ -9,7 +9,9 @@ import { history, insights, lookup, nameKey, recordResolutions, seen, stats, und
 import { addRule, deleteRule, listRules, suggestions } from "@/lib/rules";
 import { addExpected, listExpected, removeExpected } from "@/lib/expected";
 import { listConventions, SetRequest, setConventions } from "@/lib/conventions";
+import { listWords, RemoveRequest, removeWord, setWord, vocabularyNotes, wordHistory, WordRequest } from "@/lib/vocabulary";
 import { isAdminSession } from "@/lib/pixwel";
+import { ANSWER, DEFAULT_GUIDANCE, listNotes, noteHistory, ROLE, scopedNotes, SetRequest as GuidanceRequest, setNote, systemPrompt } from "@/lib/guidance";
 import * as codesRoute from "@/app/api/codes/route";
 
 const alice: Caller = { env: "production", token: "pat_a", userId: "u-alice", userName: "Alice", isAdmin: true };
@@ -276,6 +278,14 @@ describe("activity: admins see everyone, others only themselves", () => {
     expect((await seen(carol, [{ name: "copy.mov", fingerprint: "fp1" }]))[0]).toBeNull();
   });
 
+  it("lets a person's correction replace their earlier answers", async () => {
+    const name = "FFOB26_5261_LittleTonisReview_Digital_30_Texted_H264.mov";
+    for (const assetId of ["tv", "tv", "digital"]) {
+      await recordResolutions(bob, [{ name, dirs: [], projectId: "ob", assetId, source: "manual", guess: null }]);
+    }
+    expect((await lookup(bob, [name]))[0]).toMatchObject({ projectId: "ob", assetId: "digital", votes: 1 });
+  });
+
   it("hides other people's file names from non-admins in team memory", async () => {
     await rename(alice, "0080_Tug of War_Green Box.mov");
     const [forBob] = await lookup(bob, ["0081_Tug of War_Green Box.mov"]);
@@ -401,5 +411,84 @@ describe("conventions", () => {
 
   it("rejects switches it doesn't know", () => {
     expect(() => SetRequest.parse({ scope: "studio", targetId: "x", values: { mystery: true } })).toThrow();
+  });
+});
+
+describe("vocabulary", () => {
+  beforeEach(() => useDatabase(createClient({ url: ":memory:" })));
+  const focus = { scope: "studio", targetId: "focus", targetName: "Focus Features" };
+
+  it("is taught by anyone, one entry per word and level, with history", async () => {
+    await setWord(bob, WordRequest.parse({ ...focus, word: "VT", kind: "means", meaning: "Video" }));
+    await setWord(alice, WordRequest.parse({ ...focus, word: "vt", kind: "means", meaning: "Vertical" }));
+    await setWord(bob, WordRequest.parse({ scope: "global", word: "8ChSplits", kind: "ignore" }));
+    expect((await listWords(bob)).map((w) => [w.scope, w.word, w.kind, w.meaning, w.updatedBy])).toEqual([
+      ["global", "8ChSplits", "ignore", "", "Bob"],
+      ["studio", "vt", "means", "Vertical", "Alice"],
+    ]);
+    await removeWord(bob, RemoveRequest.parse({ scope: "studio", targetId: "focus", word: "VT" }));
+    expect((await listWords(bob)).map((w) => w.word)).toEqual(["8ChSplits"]);
+    expect((await wordHistory(bob)).map((c) => [c.word, c.removed, c.updatedBy])).toEqual([
+      ["vt", true, "Bob"], ["8ChSplits", false, "Bob"], ["vt", false, "Alice"], ["VT", false, "Bob"],
+    ]);
+    expect(await listWords({ ...alice, env: "staging" })).toEqual([]);
+  });
+
+  it("needs one word, a meaning only when it means something, and an id for a studio", () => {
+    for (const bad of [{ word: "V T", kind: "ignore" }, { word: "--", kind: "ignore" }, { word: "VT", kind: "means" }, { word: "VT", kind: "tag", meaning: "x" }]) {
+      expect(() => WordRequest.parse({ ...focus, ...bad })).toThrow();
+    }
+    expect(() => WordRequest.parse({ scope: "studio", word: "VT", kind: "ignore" })).toThrow();
+  });
+
+  it("tells the AI only the words that apply", async () => {
+    await setWord(bob, WordRequest.parse({ ...focus, word: "VT", kind: "means", meaning: "Vertical" }));
+    await setWord(bob, WordRequest.parse({ scope: "project", targetId: "other", targetName: "Other", word: "ZZ", kind: "ignore" }));
+    expect(vocabularyNotes(await listWords(bob), [{ _id: "ob", studio: "focus" }])).toEqual([
+      'Words in the names of files of Focus Features\'s projects:\n- "VT" means "Vertical"',
+    ]);
+  });
+});
+
+describe("AI guidance", () => {
+  beforeEach(() => useDatabase(createClient({ url: ":memory:" })));
+
+  it("starts from the default, and anyone can edit any level, with history", async () => {
+    expect(systemPrompt(await listNotes(bob))).toBe([ROLE, DEFAULT_GUIDANCE, ANSWER].join("\n\n"));
+    await setNote(bob, GuidanceRequest.parse({ scope: "global", text: "Prefer exact asset names." }));
+    await setNote(alice, GuidanceRequest.parse({ scope: "studio", targetId: "focus", targetName: "Focus Features", text: "PT means Portrait." }));
+    const notes = await listNotes(alice);
+    expect(notes.map((n) => [n.scope, n.updatedBy])).toEqual([["global", "Bob"], ["studio", "Alice"]]);
+    // The built-in role and answer rules stay around whatever the team writes.
+    expect(systemPrompt(notes)).toBe([ROLE, "Prefer exact asset names.", ANSWER].join("\n\n"));
+
+    // Clearing every-file guidance goes back to the default; history keeps each change.
+    await setNote(bob, GuidanceRequest.parse({ scope: "global", text: "  " }));
+    expect(systemPrompt(await listNotes(bob))).toContain(DEFAULT_GUIDANCE);
+    expect((await noteHistory(bob, "global", "")).map((c) => c.text)).toEqual(["", "Prefer exact asset names."]);
+    expect(await listNotes({ ...alice, env: "staging" })).toEqual([]);
+  });
+
+  it("needs an id for a studio or project, and none for every file", () => {
+    expect(() => GuidanceRequest.parse({ scope: "studio", text: "x" })).toThrow();
+    expect(() => GuidanceRequest.parse({ scope: "global", targetId: "focus", text: "x" })).toThrow();
+  });
+
+  it("adds only the notes of the candidate projects and their studios to the prompt", async () => {
+    await setNote(alice, GuidanceRequest.parse({ scope: "studio", targetId: "focus", targetName: "Focus Features", text: "PT means Portrait." }));
+    await setNote(alice, GuidanceRequest.parse({ scope: "studio", targetId: "para", targetName: "Paramount", text: "Not this one." }));
+    await setNote(alice, GuidanceRequest.parse({ scope: "project", targetId: "ww", targetName: "Werwulf", text: "OnlyITXmasDay is an endcard line." }));
+    const refs = new Map([["ww", "P2"], ["ss", "P5"]]);
+    const lines = scopedNotes(
+      await listNotes(alice),
+      [{ _id: "ww", name: "Werwulf", studio: "focus" }, { _id: "ss", name: "Sense and Sensibility", studio: "focus" }],
+      (id) => refs.get(id),
+    );
+    expect(lines).toEqual([
+      "For files of projects from Focus Features (P2, P5):\nPT means Portrait.",
+      "For files of Werwulf (P2):\nOnlyITXmasDay is an endcard line.",
+    ]);
+    const request = MatchRequest.parse({ files: [{ name: "x.mov" }] });
+    expect(buildPrompt(request, [], [], lines)).toMatch(/team's notes for these projects:\n\nFor files of projects from Focus[\s\S]*\n\nFiles:/);
   });
 });

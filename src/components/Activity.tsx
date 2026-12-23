@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useStore } from "../store";
+import { AiRules } from "./AiRules";
+import { Vocabulary } from "./Vocabulary";
 import { service, type AssetRule, type HistoryRow, type Stats, type Suggestion } from "../lib/service";
 import type { MatchSource } from "../lib/types";
 
@@ -53,9 +55,7 @@ export function Activity() {
         <div className="seg">
           <button className={tab === "history" ? "on" : ""} onClick={() => setTab("history")}>History</button>
           <button className={tab === "stats" ? "on" : ""} onClick={() => setTab("stats")}>Stats</button>
-          {isAdmin && (
-            <button className={tab === "rules" ? "on" : ""} onClick={() => setTab("rules")}>Rules</button>
-          )}
+          <button className={tab === "rules" ? "on" : ""} onClick={() => setTab("rules")}>Rules</button>
         </div>
         <span className="spacer" />
         <span className="muted">{isAdmin ? "Everyone's renames (admin)" : `Your renames${health?.user ? ` · ${health.user.name}` : ""}`}</span>
@@ -63,7 +63,7 @@ export function Activity() {
       <div className="activity-body">
         {tab === "history" && <History isAdmin={isAdmin} />}
         {tab === "stats" && <StatsView isAdmin={isAdmin} />}
-        {tab === "rules" && isAdmin && <Rules />}
+        {tab === "rules" && <Rules isAdmin={isAdmin} />}
       </div>
     </div>
   );
@@ -274,8 +274,8 @@ function StatsView({ isAdmin }: { isAdmin: boolean }) {
   );
 }
 
-/** Admins: turn repeated misses into rules, and manage asset rules. */
-function Rules() {
+/** Everyone: the AI's instructions and the asset rules. Admins also turn repeated misses into rules. */
+function Rules({ isAdmin }: { isAdmin: boolean }) {
   const settings = useStore((s) => s.settings);
   const assetRules = useStore((s) => s.assetRules);
   const reloadRules = useStore((s) => s.reloadRules);
@@ -287,8 +287,8 @@ function Rules() {
 
   const load = () => service.suggestions(settings).then(setSuggestions).catch((e) => setError(String(e)));
   useEffect(() => {
-    load();
-  }, []);
+    if (isAdmin) load();
+  }, [isAdmin]);
 
   const act = async (key: string, fn: () => Promise<unknown>) => {
     setBusy(key);
@@ -311,45 +311,52 @@ function Rules() {
 
   return (
     <div className="rules">
+      <Vocabulary />
+      <AiRules />
       {error && <div className="msg err">{error}</div>}
-      <h3>Suggested rules</h3>
-      <p className="muted">
-        Files Pixname couldn't place, or placed wrong, that keep ending up in the same place. A rule makes Pixname place them
-        for everyone, without AI.
-      </p>
-      {suggestions === null ? (
-        <div className="muted">Looking at recent misses…</div>
-      ) : !suggestions.length ? (
-        <div className="empty-note muted">No patterns yet. They appear once the same kind of miss happens a couple of times.</div>
-      ) : (
-        suggestions.map((s) => (
-          <div key={`${s.kind}:${s.key}`} className="suggestion">
-            <div className="suggestion-main">
-              <div>
-                {s.kind === "code" ? (
-                  <>
-                    Vendor code <span className="code mono">{s.key}</span> means <b>{names.project(s.projectId)}</b>
-                  </>
-                ) : (
-                  <>
-                    Names with <span className="code mono">{s.key}</span> are <b>{names.asset(s.projectId, s.assetId)}</b>
-                    <span className="muted"> in {names.project(s.projectId)}</span>
-                  </>
-                )}
+      {isAdmin && (
+        <>
+          <h3>Suggested rules</h3>
+          <p className="muted">
+            Files Pixname couldn't place, or placed wrong, that keep ending up in the same place. A rule makes Pixname place them
+            for everyone, without AI.
+          </p>
+          {suggestions === null ? (
+            <div className="muted">Looking at recent misses…</div>
+          ) : !suggestions.length ? (
+            <div className="empty-note muted">No patterns yet. They appear once the same kind of miss happens a couple of times.</div>
+          ) : (
+            suggestions.map((s) => (
+              <div key={`${s.kind}:${s.key}`} className="suggestion">
+                <div className="suggestion-main">
+                  <div>
+                    {s.kind === "code" ? (
+                      <>
+                        Vendor code <span className="code mono">{s.key}</span> means <b>{names.project(s.projectId)}</b>
+                      </>
+                    ) : (
+                      <>
+                        Names with <span className="code mono">{s.key}</span> are <b>{names.asset(s.projectId, s.assetId)}</b>
+                        <span className="muted"> in {names.project(s.projectId)}</span>
+                      </>
+                    )}
+                  </div>
+                  <div className="muted examples">
+                    {s.files} file{s.files === 1 ? "" : "s"}
+                    {s.share < 1 ? ` (${Math.round(s.share * 100)}% of misses with this code)` : ""} · e.g.{" "}
+                    {s.examples.map((e) => (
+                      <span key={e} className="mono">{e} </span>
+                    ))}
+                  </div>
+                </div>
+                <button className="btn small primary" disabled={!!busy} onClick={() => create(s)}>
+                  {busy === `${s.kind}:${s.key}` ? "Creating…" : "Create rule"}
+                </button>
               </div>
-              <div className="muted examples">
-                {s.files} file{s.files === 1 ? "" : "s"}
-                {s.share < 1 ? ` (${Math.round(s.share * 100)}% of misses with this code)` : ""} · e.g.{" "}
-                {s.examples.map((e) => (
-                  <span key={e} className="mono">{e} </span>
-                ))}
-              </div>
-            </div>
-            <button className="btn small primary" disabled={!!busy} onClick={() => create(s)}>
-              {busy === `${s.kind}:${s.key}` ? "Creating…" : "Create rule"}
-            </button>
-          </div>
-        ))
+            ))
+          )}
+
+        </>
       )}
 
       <h3>Asset rules</h3>
@@ -367,9 +374,11 @@ function Rules() {
                 Added by {r.createdBy}, {new Date(r.at * 1000).toLocaleDateString()}
               </div>
             </div>
-            <button className="btn small" disabled={!!busy} onClick={() => act(`rule:${r.id}`, () => service.deleteRule(settings, r.id))}>
-              Remove
-            </button>
+            {isAdmin && (
+              <button className="btn small" disabled={!!busy} onClick={() => act(`rule:${r.id}`, () => service.deleteRule(settings, r.id))}>
+                Remove
+              </button>
+            )}
           </div>
         ))
       )}

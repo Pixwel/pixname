@@ -72,6 +72,59 @@ const SCHEMA = [
      updated_at INTEGER NOT NULL,
      PRIMARY KEY (env, scope, target_id)
    )`,
+  // The AI's matching guidance, edited by the team for every file, a studio or a project (see lib/guidance.ts).
+  `CREATE TABLE IF NOT EXISTS ai_notes (
+     env TEXT NOT NULL,
+     scope TEXT NOT NULL,
+     target_id TEXT NOT NULL,
+     target_name TEXT NOT NULL DEFAULT '',
+     text TEXT NOT NULL,
+     updated_by TEXT NOT NULL,
+     updated_by_name TEXT NOT NULL DEFAULT '',
+     updated_at INTEGER NOT NULL,
+     PRIMARY KEY (env, scope, target_id)
+   )`,
+  `CREATE TABLE IF NOT EXISTS ai_notes_history (
+     id INTEGER PRIMARY KEY,
+     env TEXT NOT NULL,
+     scope TEXT NOT NULL,
+     target_id TEXT NOT NULL,
+     text TEXT NOT NULL,
+     updated_by TEXT NOT NULL,
+     updated_by_name TEXT NOT NULL DEFAULT '',
+     updated_at INTEGER NOT NULL
+   )`,
+  // What words in file names mean, taught by the team at the same three levels (see lib/vocabulary.ts).
+  `CREATE TABLE IF NOT EXISTS vocabulary (
+     env TEXT NOT NULL,
+     scope TEXT NOT NULL,
+     target_id TEXT NOT NULL,
+     target_name TEXT NOT NULL DEFAULT '',
+     word_key TEXT NOT NULL,
+     word TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     meaning TEXT NOT NULL DEFAULT '',
+     updated_by TEXT NOT NULL,
+     updated_by_name TEXT NOT NULL DEFAULT '',
+     updated_at INTEGER NOT NULL,
+     PRIMARY KEY (env, scope, target_id, word_key)
+   )`,
+  `CREATE TABLE IF NOT EXISTS vocabulary_history (
+     id INTEGER PRIMARY KEY,
+     env TEXT NOT NULL,
+     scope TEXT NOT NULL,
+     target_id TEXT NOT NULL,
+     target_name TEXT NOT NULL DEFAULT '',
+     word_key TEXT NOT NULL,
+     word TEXT NOT NULL,
+     kind TEXT NOT NULL,
+     meaning TEXT NOT NULL DEFAULT '',
+     updated_by TEXT NOT NULL,
+     updated_by_name TEXT NOT NULL DEFAULT '',
+     updated_at INTEGER NOT NULL,
+     removed INTEGER NOT NULL DEFAULT 0
+   )`,
+  `CREATE INDEX IF NOT EXISTS ai_notes_history_target ON ai_notes_history (env, scope, target_id)`,
 ];
 
 /** Columns added after the first release; added to existing databases on startup. */
