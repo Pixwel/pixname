@@ -46,7 +46,8 @@ case "$(uname -s)" in
     curl -fsSL "${BASE}/MediaInfo_CLI_${VERSION}_Windows_x64.zip" -o "$zip"
     verify "$zip" "$WIN_SHA256"
     # MediaInfo.exe only loads LIBCURL.DLL for URLs, which Pixname never passes.
-    unzip -oqj "$zip" MediaInfo.exe License.html -d "$work"
+    # Windows' own tar reads zips; Git Bash's doesn't, and the CI runners no longer have unzip.
+    "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf "$(cygpath -w "$zip")" -C "$(cygpath -w "$work")" MediaInfo.exe License.html
     cp "${work}/MediaInfo.exe" "${out}/mediainfo-x86_64-pc-windows-msvc.exe"
     cp "${work}/License.html" "${out}/MediaInfo-License.html"
     ;;
